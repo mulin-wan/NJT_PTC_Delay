@@ -117,12 +117,22 @@ def extract_equipment_from_summary(summary_df):
     print(f"Summary equipment mapping created: {len(summary_equipment)} entries")
     return summary_equipment
 
-def get_day_of_week(date_obj):
-    """Get day of week abbreviation (MF, SS, SA, etc.)"""
-    if pd.isna(date_obj):
-        return None
+def get_day_mappings(date_obj, return_all=False):
+    """
+    Get day of week abbreviation(s) for a given date
     
-    # Check if it's a holiday (simplified - you may need to add more holidays)
+    Args:
+        date_obj: datetime object
+        return_all: If True, return list of all possible mappings
+                   If False, return primary mapping only
+    
+    Returns:
+        Single string (e.g., 'MF') or list of strings (e.g., ['MF', 'MTH'])
+    """
+    if pd.isna(date_obj):
+        return [] if return_all else None
+    
+    # Check if it's a holiday
     holidays_2024 = [
         '2024-01-01', '2024-01-15', '2024-02-19', '2024-05-27', 
         '2024-07-04', '2024-09-02', '2024-10-14', '2024-11-11', 
@@ -131,20 +141,29 @@ def get_day_of_week(date_obj):
     
     date_str = date_obj.strftime('%Y-%m-%d')
     if date_str in holidays_2024:
-        return 'SS'  # Sunday schedule for holidays
+        return ['SS'] if return_all else 'SS'  # Sunday schedule for holidays
     
-    # Get day of week
     weekday = date_obj.weekday()
+    
+    # Comprehensive day mapping for different train schedules
+    # Some trains run Monday-Friday (MF), others Monday-Thursday (MTH)
+    # Weekends are Saturday (SA) and Sunday (SS)
     day_mapping = {
-        0: 'MF',  # Monday
-        1: 'MF',  # Tuesday  
-        2: 'MF',  # Wednesday
-        3: 'MF',  # Thursday
-        4: 'MF',  # Friday
-        5: 'SA',  # Saturday
-        6: 'SS'   # Sunday
+        0: ['MF', 'MTH'],  # Monday - can be part of both MF and MTH schedules
+        1: ['MF', 'MTH'],  # Tuesday - can be part of both MF and MTH schedules
+        2: ['MF', 'MTH'],  # Wednesday - can be part of both MF and MTH schedules
+        3: ['MF', 'MTH'],  # Thursday - can be part of both MF and MTH schedules
+        4: ['MF', 'FR'],          # Friday - only part of MF schedule
+        5: ['SA', 'SS'],          # Saturday
+        6: ['SS', 'SU']           # Sunday
     }
-    return day_mapping.get(weekday, 'MF')
+    
+    possible_days = day_mapping.get(weekday, ['MF'])
+    
+    if return_all:
+        return possible_days
+    else:
+        return possible_days[0]  # Return primary mapping
 
 def match_delays_to_equipment(ptc_delays, summary_equipment, starts_df, equipment_ptc):
     """Match delays to equipment using the cross-matching logic"""
@@ -157,7 +176,7 @@ def match_delays_to_equipment(ptc_delays, summary_equipment, starts_df, equipmen
         delay_date = delay['Date']
         
         # Get day of week for this delay
-        day_of_week = get_day_of_week(delay_date)
+        day_of_week = get_day_mappings(delay_date, return_all=False)
         
         # Try to find equipment for this train
         lead_equipment = None
@@ -172,22 +191,27 @@ def match_delays_to_equipment(ptc_delays, summary_equipment, starts_df, equipmen
         
         # If not found in summary, try starts file
         if lead_equipment is None:
-            # Look for this train in starts file for the specific day
-            starts_filtered = starts_df[
-                (starts_df['move'] == train_id) & 
-                (starts_df['day'] == day_of_week)
-            ]
+            # Get all possible day mappings for this date
+            possible_days = get_day_mappings(delay_date, return_all=True)
             
-            if len(starts_filtered) > 0:
-                # Extract first equipment (locomotive) from equipment string
-                equipment_str = str(starts_filtered.iloc[0]['equipment'])
-                parts = equipment_str.split()
-                if len(parts) >= 1:
-                    try:
-                        lead_equipment = int(float(parts[0]))
-                        ptc_system = equipment_ptc.get(lead_equipment)
-                    except (ValueError, TypeError):
-                        pass
+            # Try to find equipment in starts file for any of the possible days
+            for day_option in possible_days:
+                starts_filtered = starts_df[
+                    (starts_df['move'] == train_id) & 
+                    (starts_df['day'] == day_option)
+                ]
+                
+                if len(starts_filtered) > 0:
+                    # Extract first equipment (locomotive) from equipment string
+                    equipment_str = str(starts_filtered.iloc[0]['equipment'])
+                    parts = equipment_str.split()
+                    if len(parts) >= 1:
+                        try:
+                            lead_equipment = int(float(parts[0]))
+                            ptc_system = equipment_ptc.get(lead_equipment)
+                            break  # Found equipment, no need to check other days
+                        except (ValueError, TypeError):
+                            pass
         
         results.append({
             'date': delay['Date'],
@@ -197,7 +221,8 @@ def match_delays_to_equipment(ptc_delays, summary_equipment, starts_df, equipmen
             'lead_equipment': lead_equipment,
             'ptc_system': ptc_system,
             'engine_type': engine_type,
-            'day_of_week': day_of_week
+            'day_of_week': day_of_week,
+            'possible_days': possible_days if 'possible_days' in locals() else [day_of_week]
         })
     
     return pd.DataFrame(results)
